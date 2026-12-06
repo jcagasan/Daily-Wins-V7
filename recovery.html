@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Daily Wins recovery</title>
+<style>
+body{font:1rem/1.55 system-ui,sans-serif;max-width:42rem;margin:2rem auto;padding:0 1rem;color:#182030;background:#f5f7fb}
+h1{line-height:1.15}label,select,button{display:block}select,button{font:inherit;max-width:100%;margin:.5rem 0;padding:.5rem}
+#details{white-space:pre-wrap}
+</style>
+</head>
+<body>
+<h1>Daily Wins recovery</h1>
+<p>Check for copies saved in this browser. This page only reads device storage and downloads the copy you choose.</p>
+<p id="status" role="status">Checking device storage…</p>
+<section id="results" hidden>
+<label for="copies">Saved copy</label>
+<select id="copies"></select>
+<p id="details"></p>
+<button type="button" id="download">Download selected backup</button>
+</section>
+<script>
+(function () {
+  var status = document.getElementById('status');
+  var select = document.getElementById('copies');
+  var details = document.getElementById('details');
+  var copies = [];
+  var seen = new Set();
+
+  function addCopy(source, value) {
+    if (!value || seen.has(value)) return;
+    var data;
+    try { data = JSON.parse(value); } catch (error) { return; }
+    if (!data || !Array.isArray(data.tasks) || !Array.isArray(data.lists)) return;
+    seen.add(value);
+    copies.push({source: source, data: data, raw: value});
+  }
+
+  function showDetails() {
+    var copy = copies[Number(select.value)];
+    var relevant = copy.data.lists.filter(function (list) {
+      return /christmas|lydia|excursions/i.test(list.name || '');
+    });
+    details.textContent = relevant.length ? relevant.map(function (list) {
+      var items = Array.isArray(list.items) ? list.items : [];
+      var sections = Array.isArray(list.sections) ? list.sections : [];
+      return list.name + ' — ' + items.length + ' items, ' + sections.length + ' sections';
+    }).join('\n') : 'This copy has no list named for Christmas, Lydia, or The Excursions.';
+  }
+
+  function showCopies() {
+    if (!copies.length) {
+      status.textContent = 'No Daily Wins copies were found in this browser profile.';
+      return;
+    }
+    copies.forEach(function (copy, index) {
+      var option = document.createElement('option');
+      option.value = String(index);
+      option.textContent = copy.source + ' — ' + copy.data.lists.length + ' lists';
+      select.appendChild(option);
+    });
+    status.textContent = copies.length + (copies.length === 1 ? ' saved copy found.' : ' saved copies found.');
+    document.getElementById('results').hidden = false;
+    showDetails();
+  }
+
+  select.addEventListener('change', showDetails);
+  document.getElementById('download').addEventListener('click', function () {
+    var copy = copies[Number(select.value)];
+    var blob = new Blob([JSON.stringify({app:'Daily Wins',version:10,data:copy.data}, null, 2)], {type:'application/json'});
+    var url = URL.createObjectURL(blob);
+    var link = document.createElement('a');
+    link.href = url;
+    link.download = 'daily-wins-recovered-' + (Number(select.value) + 1) + '.json';
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(function () { URL.revokeObjectURL(url); }, 10000);
+  });
+
+  try {
+    addCopy('Current device copy', localStorage.getItem('dailyWins.v2'));
+    addCopy('Original device copy', localStorage.getItem('dailyWins.preV10.original'));
+    var backups = JSON.parse(localStorage.getItem('dailyWins.backups.v8') || '[]');
+    if (Array.isArray(backups)) backups.forEach(function (entry, index) {
+      if (entry) addCopy('Device backup ' + (index + 1), entry.data);
+    });
+    for (var i = 0; i < localStorage.length; i++) {
+      var key = localStorage.key(i);
+      if (key && key.indexOf('dailyWins.recovery.') === 0) addCopy('Recovery snapshot ' + (i + 1), localStorage.getItem(key));
+    }
+  } catch (error) {
+    if (!copies.length) {
+      status.textContent = 'Chrome could not read this site’s storage: ' + error.message;
+      return;
+    }
+  }
+
+  if (!window.indexedDB || typeof indexedDB.databases !== 'function') {
+    showCopies();
+    return;
+  }
+  indexedDB.databases().then(function (databases) {
+    if (!databases.some(function (db) { return db.name === 'dailyWinsRecovery'; })) return null;
+    return new Promise(function (resolve) {
+      var open = indexedDB.open('dailyWinsRecovery');
+      open.onupgradeneeded = function () { open.transaction.abort(); };
+      open.onerror = open.onblocked = function () { resolve(null); };
+      open.onsuccess = function () {
+        var db = open.result;
+        if (!db.objectStoreNames.contains('copies')) { db.close(); resolve(null); return; }
+        var read = db.transaction('copies', 'readonly').objectStore('copies').getAll();
+        read.onerror = function () { db.close(); resolve(null); };
+        read.onsuccess = function () { db.close(); resolve(read.result); };
+      };
+    });
+  }).then(function (values) {
+    if (values) values.forEach(function (value, index) { addCopy('Storage recovery snapshot ' + (index + 1), value); });
+    showCopies();
+  }, showCopies);
+}());
+</script>
+</body>
+</html>
