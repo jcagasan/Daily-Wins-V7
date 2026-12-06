@@ -57,13 +57,37 @@ function mergeCloudCopies(base,local,remote){
  };
  return validateLocalState(merge(base,local,remote,'state'));
 }
-async function syncCloud(){if(!cloud.key||cloud.busy||cloud.paused)return;cloud.busy=true;try{const remote=await cloudAPI('/v1/state');if(!remote.initialized){cloudMessage('Cloud is empty. Use Verify and migrate a copy; local data is unchanged.');return}if(cloud.base===null){const captured=stable(cloudData());let anchor=remote;if(await sha(anchor.payload)!==anchor.sha256)throw Error('Cloud checksum failed');if(captured!==stable(JSON.parse(anchor.payload)))anchor=await cloudAPI('/v1/link-baseline');if(!anchor.initialized){cloudMessage('No verified import baseline found. Automatic replacement is blocked.');return}if(await sha(anchor.payload)!==anchor.sha256)throw Error('Cloud baseline checksum failed');const incoming=validateLocalState(JSON.parse(anchor.payload));if(captured===stable(incoming)&&stable(anchor.inventory)===stable(cloudInventory(incoming))&&captured===stable(cloudData())){await protectSnapshot('before-cloud-link');if(captured!==stable(cloudData()))throw Error('Device changed during backup; retry sync');checkpoint(anchor);if(anchor.revision===remote.revision){cloudMessage('Matching cloud copy verified · revision '+remote.revision);return}}else{cloudMessage('Existing cloud differs from this device. No verified checkpoint; automatic replacement is blocked.');return}}
+async function receiveCloudCopy(remote, reason, message) {
+ const captured=stable(cloudData());
+ const connection=cloud;
+ const key=cloud.key;
+ if(await sha(remote.payload)!==remote.sha256)throw Error('Cloud checksum failed');
+ const incoming=validateLocalState(JSON.parse(remote.payload));
+ if(captured!==stable(incoming)){
+  await protectSnapshot(reason);
+  if(connection!==cloud||key!==cloud.key)throw Error('Cloud connection changed; retry sync');
+  if(captured!==stable(cloudData()))throw Error('Device changed during backup; retry sync');
+  const localFields={};
+  for(const field of cloudLocalFields)if(field in state)localFields[field]=state[field];
+  const next={...incoming,...localFields};
+  localStorage.setItem('dailyWins.v2',JSON.stringify(next));
+  state=next;
+ }
+ if(connection!==cloud||key!==cloud.key)throw Error('Cloud connection changed; retry sync');
+ checkpoint(remote);
+ if(captured!==stable(incoming))render();
+ cloudMessage(message+' · revision '+remote.revision);
+}
+async function syncCloud(){if(!cloud.key||cloud.busy||cloud.paused)return;cloud.busy=true;try{const remote=await cloudAPI('/v1/state');if(!remote.initialized){cloudMessage('Cloud is empty. Use Verify and migrate a copy; local data is unchanged.');return}if(cloud.base===null){
+ await receiveCloudCopy(remote,'before-cloud-link','Cloud copy loaded');
+ return;
+}
 
 const local=stable(cloudData()),base=stable(JSON.parse(cloud.base)),other=stable(JSON.parse(remote.payload));
 if(local!==base&&other!==base&&local!==other){
  let merged;
  try{merged=mergeCloudCopies(JSON.parse(cloud.base),JSON.parse(JSON.stringify(cloudData())),JSON.parse(remote.payload))}
- catch(e){pauseCloud('Both copies changed. Sync paused: '+e.message+'. Download both copies for review.');return}
+ catch(e){await receiveCloudCopy(remote,'before-cloud-conflict','Cloud copy loaded. Previous device copy backed up');return}
  const captured=JSON.stringify(cloudData());
  await protectSnapshot('before-safe-merge');
  if(captured!==JSON.stringify(cloudData()))throw Error('Device changed during merge; retry');
@@ -76,7 +100,7 @@ if(local!==base&&other!==base&&local!==other){
  checkpoint(result);render();cloudMessage('Both copies safely merged · revision '+result.revision);return
 }
 if(local===other){checkpoint(remote);cloudMessage('Synced · revision '+remote.revision);return}
-if(local!==base){const sent=JSON.stringify(cloudData());const result=await cloudAPI('/v1/sync',{expectedRevision:remote.revision,payload:sent,requestId:crypto.randomUUID()});if(await sha(result.payload)!==result.sha256)throw Error('Cloud verification failed');checkpoint(result);cloudMessage('Device changes saved · revision '+result.revision)}else{const captured=JSON.stringify(cloudData());if(await sha(remote.payload)!==remote.sha256)throw Error('Cloud checksum failed');const incoming=validateLocalState(JSON.parse(remote.payload));if(captured!==JSON.stringify(cloudData()))throw Error('Device changed during verification; retry sync');await protectSnapshot('before-cloud-update');if(captured!==JSON.stringify(cloudData()))throw Error('Device changed during backup; retry sync');const privateFields={};for(const k of cloudLocalFields)if(k in state)privateFields[k]=state[k];state={...incoming,...privateFields};localStorage.setItem('dailyWins.v2',JSON.stringify(state));checkpoint(remote);render();cloudMessage('Cloud changes received · revision '+remote.revision)}}catch(e){if(e.status===409)pauseCloud('Cloud changed during sync. Neither newer copy was overwritten; review both copies.');else cloudMessage('Sync pending: '+e.message)}finally{cloud.busy=false}}
+if(local!==base){const sent=JSON.stringify(cloudData());const result=await cloudAPI('/v1/sync',{expectedRevision:remote.revision,payload:sent,requestId:crypto.randomUUID()});if(await sha(result.payload)!==result.sha256)throw Error('Cloud verification failed');checkpoint(result);cloudMessage('Device changes saved · revision '+result.revision)}else{await receiveCloudCopy(remote,'before-cloud-update','Cloud changes received')}}catch(e){if(e.status===409){cloudMessage('Cloud changed during sync. Retrying…');scheduleCloudSync()}else cloudMessage('Sync pending: '+e.message)}finally{cloud.busy=false}}
 window.addEventListener('DOMContentLoaded',()=>{
  const el=id=>document.getElementById(id);
  el('exportBackup').onclick=async()=>{try{const raw=localStorage.getItem('dailyWins.v2');if(!raw)throw Error('No saved Daily Wins data found');downloadJSON('daily-wins-backup-'+new Date().toISOString().slice(0,10)+'.json',{app:'Daily Wins',version:10,exportedAt:new Date().toISOString(),sha256:await sha(raw),raw,data:JSON.parse(raw)});toast('Backup downloaded')}catch(e){alert('Export stopped: '+e.message)}};
