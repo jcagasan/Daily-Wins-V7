@@ -17,7 +17,8 @@ h1{line-height:1.15}label,select,button{display:block}select,button{font:inherit
 <section id="results" hidden>
 <label for="copies">Saved copy</label>
 <select id="copies"></select>
-<p id="details"></p>
+<p id="summary"></p>
+<ul id="details"></ul>
 <button type="button" id="download">Download selected backup</button>
 </section>
 <script>
@@ -39,14 +40,22 @@ h1{line-height:1.15}label,select,button{display:block}select,button{font:inherit
 
   function showDetails() {
     var copy = copies[Number(select.value)];
-    var relevant = copy.data.lists.filter(function (list) {
-      return /christmas|lydia|excursions/i.test(list.name || '');
-    });
-    details.textContent = relevant.length ? relevant.map(function (list) {
+    var data = copy.data;
+    document.getElementById('summary').textContent =
+      data.lists.length + ' lists, ' + data.tasks.length + ' today tasks, ' +
+      (data.nextDayTasks || []).length + ' next-day tasks, ' +
+      (data.recurringTemplates || []).length + ' recurring tasks, and ' +
+      (data.history || []).length + ' history entries.';
+    details.textContent = '';
+    data.lists.forEach(function (list) {
+      var item = document.createElement('li');
       var items = Array.isArray(list.items) ? list.items : [];
       var sections = Array.isArray(list.sections) ? list.sections : [];
-      return list.name + ' — ' + items.length + ' items, ' + sections.length + ' sections';
-    }).join('\n') : 'This copy has no list named for Christmas, Lydia, or The Excursions.';
+      item.textContent = (list.name || 'Untitled list') + ' — ' + items.length +
+        (items.length === 1 ? ' item' : ' items') +
+        (sections.length ? ' · Sections: ' + sections.join(', ') : '');
+      details.appendChild(item);
+    });
   }
 
   function showCopies() {
