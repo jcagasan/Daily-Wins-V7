@@ -1,5 +1,5 @@
-const CACHE='daily-wins-v10-cloud-first-2';
-const ASSETS=['./','./index.html','./sync.js?v=cloud-first-2','./google-signin.js','./manifest.webmanifest','./icon-192.png','./icon-512.png'];
+const CACHE='daily-wins-v10-cloud-restore-1';
+const ASSETS=['./','./index.html','./sync.js?v=cloud-restore-1','./google-signin.js','./manifest.webmanifest','./icon-192.png','./icon-512.png'];
 self.addEventListener('install',event=>{
   event.waitUntil((async()=>{
     const cache=await caches.open(CACHE);
@@ -23,7 +23,7 @@ self.addEventListener('fetch',event=>{
   if(!allowed.includes(url.href))return;
   event.respondWith((async()=>{
     const cache=await caches.open(CACHE);
-    const refreshable=['./','./index.html','./sync.js?v=cloud-first-2','./google-signin.js'].some(path=>url.href===new URL(path,self.registration.scope).href);
+    const refreshable=['./','./index.html','./sync.js?v=cloud-restore-1','./google-signin.js'].some(path=>url.href===new URL(path,self.registration.scope).href);
     if(refreshable){
       try{
         const response=await fetch(request,{cache:'no-store'});
