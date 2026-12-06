@@ -101,8 +101,69 @@ if(local!==base&&other!==base&&local!==other){
 }
 if(local===other){checkpoint(remote);cloudMessage('Synced · revision '+remote.revision);return}
 if(local!==base){const sent=JSON.stringify(cloudData());const result=await cloudAPI('/v1/sync',{expectedRevision:remote.revision,payload:sent,requestId:crypto.randomUUID()});if(await sha(result.payload)!==result.sha256)throw Error('Cloud verification failed');checkpoint(result);cloudMessage('Device changes saved · revision '+result.revision)}else{await receiveCloudCopy(remote,'before-cloud-update','Cloud changes received')}}catch(e){if(e.status===409){cloudMessage('Cloud changed during sync. Retrying…');scheduleCloudSync()}else cloudMessage('Sync pending: '+e.message)}finally{cloud.busy=false}}
+function mergeRecoveredLists(current, recovered) {
+ const mergeById=(live, saved, combine)=>{
+  const savedById=new Map(saved.map(item=>[item.id,item]));
+  const used=new Set(live.map(item=>item.id));
+  return live.map(item=>savedById.has(item.id)?combine(item,savedById.get(item.id)):item)
+   .concat(saved.filter(item=>!used.has(item.id)));
+ };
+ const mergeItem=(live,saved)=>({...saved,...live,...(!live.section&&saved.section?{section:saved.section}:{})});
+ const lists=mergeById(current.lists,recovered.lists,(live,saved)=>({
+  ...saved,...live,
+  sections:[...new Set([...(live.sections||[]),...(saved.sections||[])])],
+  items:mergeById(live.items,saved.items,mergeItem)
+ }));
+ return {...current,lists};
+}
+
+async function recoverCloudLists(file){
+ const connection=cloud;
+ const key=cloud.key;
+ const checkConnection=()=>{
+  if(connection!==cloud||key!==cloud.key)throw Error('Cloud sign-in changed. Retry recovery.');
+ };
+ const backup=JSON.parse(await file.text());
+ const recovered=validateLocalState(backup.data||backup);
+ if(backup.raw!==undefined&&(typeof backup.raw!=='string'||await sha(backup.raw)!==backup.sha256||stable(JSON.parse(backup.raw))!==stable(recovered)))throw Error('Backup checksum or contents do not match');
+ checkConnection();
+ const remote=await cloudAPI('/v1/state');
+ if(!remote.initialized||await sha(remote.payload)!==remote.sha256)throw Error('Could not verify the existing cloud copy');
+ const current=validateLocalState(JSON.parse(remote.payload));
+ const merged=mergeRecoveredLists(current,recovered);
+ validateLocalState(merged);
+ if(stable(merged)===stable(current)){cloudMessage('These lists are already in the cloud');return}
+ const added=merged.lists.length-current.lists.length;
+ if(!confirm('Merge '+recovered.lists.length+' backup lists into the cloud? '+added+' lists will be added. Existing cloud lists and task changes are kept.'))return;
+ checkConnection();
+ const payload=JSON.stringify(merged);
+ const result=await cloudAPI('/v1/sync',{expectedRevision:remote.revision,payload,requestId:crypto.randomUUID()});
+ if(await sha(result.payload)!==result.sha256||stable(JSON.parse(result.payload))!==stable(merged))throw Error('Could not verify the recovered cloud revision');
+ checkConnection();
+ await receiveCloudCopy(result,'before-list-recovery','Backup lists merged into the cloud');
+ cloud.paused=false;
+}
+
 window.addEventListener('DOMContentLoaded',()=>{
  const el=id=>document.getElementById(id);
+ const recoveryInput=el('cloudRecoverFile');
+ if(recoveryInput){
+  el('cloudRecover').onclick=()=>{
+   if(!cloud.key){cloudMessage('Sign in with Google before merging a backup.');return}
+   if(!cloud.busy)recoveryInput.click();
+  };
+  recoveryInput.onchange=async()=>{
+   const file=recoveryInput.files[0];
+   recoveryInput.value='';
+   if(!file||!cloud.key||cloud.busy)return;
+   cloud.busy=true;
+   try{await recoverCloudLists(file)}
+   catch(error){cloudMessage('Backup recovery stopped: '+error.message)}
+   finally{cloud.busy=false}
+  };
+ }
+ window.addEventListener('online',scheduleCloudSync);
+ document.addEventListener('visibilitychange',()=>{if(!document.hidden)scheduleCloudSync()});
  el('exportBackup').onclick=async()=>{try{const raw=localStorage.getItem('dailyWins.v2');if(!raw)throw Error('No saved Daily Wins data found');downloadJSON('daily-wins-backup-'+new Date().toISOString().slice(0,10)+'.json',{app:'Daily Wins',version:10,exportedAt:new Date().toISOString(),sha256:await sha(raw),raw,data:JSON.parse(raw)});toast('Backup downloaded')}catch(e){alert('Export stopped: '+e.message)}};
  el('importBackup').onclick=()=>el('backupFile').click();
  el('backupFile').onchange=async()=>{try{if(cloud.busy)throw Error('Wait for the current sync to finish');const file=el('backupFile').files[0];if(!file)return;const obj=JSON.parse(await file.text());const data=validateLocalState(obj.data||obj);if(obj.raw!==undefined&&(typeof obj.raw!=='string'||await sha(obj.raw)!==obj.sha256||stable(JSON.parse(obj.raw))!==stable(data)))throw Error('Backup checksum or contents do not match');const raw=obj.raw||JSON.stringify(data);const listTasks=data.lists.reduce((n,l)=>n+l.items.length,0);if(!confirm('Restore '+data.tasks.length+' today tasks, '+data.lists.length+' lists and '+listTasks+' list tasks? This replaces the device copy after creating a recovery snapshot. Cloud sync will be disconnected; the cloud copy will not be replaced.'))return;const savedBeforeRestore=await protectSnapshot('before-manual-restore');if(localStorage.getItem('dailyWins.v2')!==savedBeforeRestore.raw)throw Error('Device changed during backup; retry restore');clearTimeout(cloud.timer);cloud.key='';cloud.paused=true;cloudMigration=null;localStorage.removeItem('dailyWins.googleSession.v1');localStorage.removeItem('dailyWins.googleLogin.v1');localStorage.removeItem('dailyWins.cloudCheckpoint.v10');localStorage.setItem('dailyWins.v2',raw);if(localStorage.getItem('dailyWins.v2')!==raw)throw Error('Restored data did not verify');location.reload()}catch(e){alert('Restore stopped: '+e.message)}finally{el('backupFile').value=''}};
