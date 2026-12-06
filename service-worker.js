@@ -1,4 +1,4 @@
-const CACHE='daily-wins-v10-delete-sections-1';
+const CACHE='daily-wins-v10-cloud-first-1';
 const ASSETS=['./','./index.html','./sync.js','./google-signin.js','./manifest.webmanifest','./icon-192.png','./icon-512.png'];
 self.addEventListener('install',event=>{
   event.waitUntil((async()=>{
@@ -23,8 +23,8 @@ self.addEventListener('fetch',event=>{
   if(!allowed.includes(url.href))return;
   event.respondWith((async()=>{
     const cache=await caches.open(CACHE);
-    const isAppShell=url.pathname===new URL('./',self.registration.scope).pathname||url.pathname===new URL('./index.html',self.registration.scope).pathname;
-    if(isAppShell){
+    const refreshable=['./','./index.html','./sync.js','./google-signin.js'].some(path=>url.href===new URL(path,self.registration.scope).href);
+    if(refreshable){
       try{
         const response=await fetch(request,{cache:'no-store'});
         if(response.ok)await cache.put(request,response.clone());
